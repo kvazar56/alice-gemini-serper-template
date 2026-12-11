@@ -3,7 +3,7 @@ const MAX_HISTORY_MESSAGES = 4;
 const MAX_HISTORY_MESSAGE_CHARS = 500;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
-const SERPER_TIMEOUT_MS = 800;
+const SERPER_TIMEOUT_MS = 1000;
 const GEMINI_TIMEOUT_MS = 3300;
 
 const SYSTEM_PROMPT = [
@@ -14,6 +14,23 @@ const SYSTEM_PROMPT = [
   "Если вопрос требует актуальных данных и переданы результаты поиска, опирайся на них; не выдумывай отсутствующие факты.",
   "Если не знаешь ответа, честно скажи об этом."
 ].join(" ");
+
+function currentDateInPerm() {
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Asia/Yekaterinburg",
+    day: "numeric",
+    month: "long",
+    year: "numeric"
+  }).format(new Date());
+}
+
+function isDateQuestion(text) {
+  return /какое сегодня число|какое сегодня дата|какая сегодня дата|сегодняшн(ее|яя) дат(а|у)|число сегодня|сегодня какой день/i.test(text);
+}
+
+function isNewsQuestion(text) {
+  return /новост|что происходит в мире|что случилось в мире|главные события|события в мире|последние события/i.test(text);
+}
 
 function aliceResponse(text, endSession = false, history = []) {
   return {
@@ -150,7 +167,7 @@ async function askGemini(text, history, searchContext, timeoutMs) {
         "x-goog-api-key": key
       },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        systemInstruction: { parts: [{ text: `${SYSTEM_PROMPT} Сегодняшняя дата: ${currentDateInPerm()}. Если спрашивают дату, используй именно её. Не угадывай текущую дату по своим знаниям.` }] },
         contents,
         generationConfig: {
           temperature: 0.5,
@@ -228,6 +245,16 @@ export default async function handler(req, res) {
     incomingHistory: Array.isArray(body?.state?.session?.history) ? body.state.session.history.length : 0
   });
 
+  if (text && isDateQuestion(text)) {
+    const dateAnswer = `Сегодня ${currentDateInPerm()}.`;
+    const history = [
+      ...oldHistory,
+      { role: "user", text: text.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
+      { role: "model", text: dateAnswer }
+    ].slice(-MAX_HISTORY_MESSAGES);
+    return res.status(200).json(aliceResponse(dateAnswer, false, history));
+  }
+
   if (!text) {
     return res.status(200).json(aliceResponse(
       "Привет! Я могу ответить на вопрос или найти актуальную информацию. Что хочешь узнать?",
@@ -239,8 +266,13 @@ export default async function handler(req, res) {
   try {
     let searchContext = "";
     if (isSearchIntent(text) && process.env.SERPER_API_KEY) {
-      // Search has a very short budget because Alice expects a response within 4.5 seconds.
+      // Reserve enough time for Gemini after the web search.
       searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)));
+    }
+
+    if (isNewsQuestion(text) && !searchContext) {
+      const fallback = "Не удалось получить свежие новости: поиск сейчас не ответил вовремя. Попробуй повторить запрос.";
+      return res.status(200).json(aliceResponse(fallback, false, oldHistory));
     }
 
     const answer = await askGemini(
