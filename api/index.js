@@ -151,7 +151,7 @@ async function searchWeb(query, timeoutMs) {
   }
 }
 
-async function askGemini(text, history, searchContext, timeoutMs) {
+async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearch = false) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("MISSING_GEMINI_KEY");
   if (timeoutMs < 250) throw new Error("TIME_BUDGET_EXHAUSTED");
@@ -169,22 +169,19 @@ async function askGemini(text, history, searchContext, timeoutMs) {
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
+  const requestBody = {
+    systemInstruction: { parts: [{ text: `${SYSTEM_PROMPT} Сегодняшняя дата: ${currentDateInPerm()}. Если спрашивают дату, используй именно её. Не угадывай текущую дату по своим знаниям.` }] },
+    contents,
+    generationConfig: { temperature: 0.5, maxOutputTokens: 180 }
+  };
+  if (useGoogleSearch) requestBody.tools = [{ google_search: {} }];
+
   const { response, data } = await fetchJson(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
     {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": key
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: `${SYSTEM_PROMPT} Сегодняшняя дата: ${currentDateInPerm()}. Если спрашивают дату, используй именно её. Не угадывай текущую дату по своим знаниям.` }] },
-        contents,
-        generationConfig: {
-          temperature: 0.5,
-          maxOutputTokens: 180
-        }
-      })
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(requestBody)
     },
     Math.min(GEMINI_TIMEOUT_MS, timeoutMs)
   );
@@ -210,7 +207,15 @@ async function askGemini(text, history, searchContext, timeoutMs) {
   if (candidate?.finishReason === "MAX_TOKENS") {
     console.warn("Gemini reached the output token limit.");
   }
-  return answer;
+  const grounding = candidate?.groundingMetadata;
+  const grounded = Boolean(grounding?.webSearchQueries?.length || grounding?.groundingChunks?.some(chunk => chunk?.web));
+  console.log("GEMINI GROUNDING:", {
+    requested: useGoogleSearch,
+    used: grounded,
+    searchQueries: grounding?.webSearchQueries?.length || 0,
+    sources: grounding?.groundingChunks?.filter(chunk => chunk?.web).length || 0
+  });
+  return { answer, grounded };
 }
 
 function errorForUser(error) {
@@ -275,24 +280,21 @@ export default async function handler(req, res) {
   }
 
   try {
-    let searchContext = "";
-    if (isSearchIntent(text) && process.env.SERPER_API_KEY) {
-      // Reserve enough time for Gemini after the web search.
-      searchContext = await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 2600)));
-    }
+    const useGoogleSearch = isSearchIntent(text);
+    const result = await askGemini(
+      text,
+      oldHistory,
+      "",
+      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 600)),
+      useGoogleSearch
+    );
 
-    if (isNewsQuestion(text) && !searchContext) {
-      const fallback = "Не удалось получить свежие новости: поиск сейчас не ответил вовремя. Попробуй повторить запрос.";
+    if (isNewsQuestion(text) && !result.grounded) {
+      const fallback = "Не удалось подтвердить свежие новости через поиск. Попробуй повторить запрос.";
       return res.status(200).json(aliceResponse(fallback, false, oldHistory));
     }
 
-    const answer = await askGemini(
-      text,
-      oldHistory,
-      searchContext,
-      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 600))
-    );
-
+    const answer = result.answer;
     const history = [
       ...oldHistory,
       { role: "user", text: text.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
