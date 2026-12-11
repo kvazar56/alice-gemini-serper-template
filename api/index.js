@@ -60,10 +60,14 @@ function safeHistory(history) {
 async function fetchJson(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
+  const service = url.includes("serper.dev") ? "SERPER" : "GEMINI";
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     const data = await response.json().catch(() => ({}));
     return { response, data };
+  } catch (error) {
+    console.error("FETCH ERROR:", service, error.name, error.message, "timeoutMs:", timeoutMs);
+    throw error;
   } finally {
     clearTimeout(timer);
   }
