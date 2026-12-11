@@ -1,6 +1,6 @@
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const MAX_HISTORY_MESSAGES = 4;
-const MAX_HISTORY_MESSAGE_CHARS = 70;
+const MAX_HISTORY_MESSAGE_CHARS = 500;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
 const SERPER_TIMEOUT_MS = 600;
@@ -52,10 +52,18 @@ function isSearchIntent(text) {
 
 function safeHistory(history) {
   if (!Array.isArray(history)) return [];
-  return history
+  const recent = history
     .filter(item => item && (item.role === "user" || item.role === "model") && typeof item.text === "string")
-    .slice(-MAX_HISTORY_MESSAGES)
-    .map(item => ({ role: item.role, text: item.text.slice(0, MAX_HISTORY_MESSAGE_CHARS) }));
+    .slice(-MAX_HISTORY_MESSAGES);
+  const result = [];
+  for (const item of recent.reverse()) {
+    const candidate = { role: item.role, text: item.text.slice(0, MAX_HISTORY_MESSAGE_CHARS) };
+    while (candidate.text && Buffer.byteLength(JSON.stringify([candidate, ...result]), "utf8") > 900) {
+      candidate.text = candidate.text.slice(0, -20);
+    }
+    if (candidate.text) result.unshift(candidate);
+  }
+  return result;
 }
 
 async function fetchJson(url, options, timeoutMs) {
@@ -214,6 +222,11 @@ export default async function handler(req, res) {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const text = String(body?.request?.command || body?.request?.original_utterance || "").trim();
   const oldHistory = safeHistory(body?.state?.session?.history);
+  console.log("ALICE SESSION:", {
+    new: body?.session?.new,
+    messageId: body?.session?.message_id,
+    incomingHistory: Array.isArray(body?.state?.session?.history) ? body.state.session.history.length : 0
+  });
 
   if (!text) {
     return res.status(200).json(aliceResponse(
