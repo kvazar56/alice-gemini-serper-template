@@ -3,8 +3,8 @@ const MAX_HISTORY_MESSAGES = 8;
 const MAX_HISTORY_MESSAGE_CHARS = 1200;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
-const SERPER_TIMEOUT_MS = 1400;
-const GEMINI_TIMEOUT_MS = 2500;
+const SERPER_TIMEOUT_MS = 600;
+const GEMINI_TIMEOUT_MS = 3300;
 
 const SYSTEM_PROMPT = [
   "Ты — полезный голосовой помощник в навыке Яндекс Алисы.",
@@ -145,7 +145,7 @@ async function askGemini(text, history, searchContext, timeoutMs) {
         contents,
         generationConfig: {
           temperature: 0.5,
-          maxOutputTokens: 240
+          maxOutputTokens: 180
         }
       })
     },
