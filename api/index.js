@@ -87,12 +87,23 @@ async function fetchJson(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
   const service = url.includes("serper.dev") ? "SERPER" : "GEMINI";
+  const requestStartedAt = Date.now();
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
     const data = await response.json().catch(() => ({}));
+    console.log("FETCH TIMING:", service, {
+      elapsedMs: Date.now() - requestStartedAt,
+      timeoutMs,
+      httpStatus: response.status
+    });
     return { response, data };
   } catch (error) {
-    console.error("FETCH ERROR:", service, error.name, error.message, "timeoutMs:", timeoutMs);
+    console.error("FETCH ERROR:", service, {
+      name: error.name,
+      message: error.message,
+      elapsedMs: Date.now() - requestStartedAt,
+      timeoutMs
+    });
     throw error;
   } finally {
     clearTimeout(timer);
