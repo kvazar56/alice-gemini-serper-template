@@ -84,7 +84,7 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|официальн.{0,20}сайт|сайт|ссылк|адрес сайта/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|проверь в интернете|поищи в интернете|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|дай ссылку|найди ссылку|ссылка на|официальн.{0,20}сайт/i.test(text);
 }
 
 function safeHistory(history) {
@@ -395,10 +395,9 @@ export default async function handler(req, res) {
       false
     );
 
-    const links = mergeLinks(searchData.links, result.links || []);
-    const answer = links.length
-      ? (removeSpokenUrls(result.answer) + " Ссылки доступны кнопками на экране.").trim()
-      : result.answer;
+    // Показываем ссылки только когда Tavily действительно вернул результаты.
+    const links = searchData.context ? mergeLinks(searchData.links) : [];
+    const answer = links.length ? removeSpokenUrls(result.answer) : result.answer;
     const history = [
       ...oldHistory,
       { role: "user", text: text.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
