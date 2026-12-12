@@ -337,8 +337,8 @@ async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearc
     searchQueries: grounding?.webSearchQueries?.length || 0,
     sources: grounding?.groundingChunks?.filter(chunk => chunk?.web).length || 0
   });
-  const usedSourceIds = [...new Set([...answer.matchAll(/\\[\\[(S[1-5])\\]\\]/g)].map(match => match[1]))];
-  const cleanAnswer = answer.replace(/\\s*\\[\\[(S[1-5])\\]\\]/g, "").replace(/\\s{2,}/g, " ").trim();
+  const usedSourceIds = [...new Set([...answer.matchAll(/\[\[(S[1-5])\]\]/g)].map(match => match[1]))];
+  const cleanAnswer = answer.replace(/\s*\[\[(S[1-5])\]\]/g, "").replace(/\s{2,}/g, " ").trim();
   return { answer: cleanAnswer, grounded, usedSourceIds, links: collectLinks(answer, groundingChunks) };
 }
 
