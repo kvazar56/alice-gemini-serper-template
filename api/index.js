@@ -3,7 +3,7 @@ const MAX_HISTORY_MESSAGES = 4;
 const MAX_HISTORY_MESSAGE_CHARS = 500;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
-const SERPER_TIMEOUT_MS = 1000;
+const SERPER_TIMEOUT_MS = 1500;
 const TAVILY_TIMEOUT_MS = 1500;
 const GEMINI_TIMEOUT_MS = 3300;
 
@@ -133,7 +133,10 @@ async function fetchJson(url, options, timeoutMs) {
 
 async function searchWeb(query, timeoutMs) {
   const key = process.env.SERPER_API_KEY;
-  if (!key || timeoutMs < 150) return "";
+  if (!key || timeoutMs < 150) {
+    console.warn("Serper search skipped:", !key ? "missing SERPER_API_KEY" : "insufficient time budget");
+    return { context: "", links: [] };
+  }
 
   try {
     const { response, data } = await fetchJson(
@@ -144,31 +147,53 @@ async function searchWeb(query, timeoutMs) {
           "X-API-KEY": key,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ q: query, gl: "ru", hl: "ru", num: 3 })
+        body: JSON.stringify({ q: query.slice(0, 400), gl: "ru", hl: "ru", num: 5 })
       },
       Math.min(SERPER_TIMEOUT_MS, timeoutMs)
     );
 
     if (!response.ok) {
       console.warn("Serper request failed with HTTP", response.status);
-      return "";
+      return { context: "", links: [] };
     }
 
-    const items = (Array.isArray(data.organic) ? data.organic : [])
-      .slice(0, 3)
-      .map((item, i) => {
-        const title = String(item.title || "").slice(0, 180);
-        const snippet = String(item.snippet || "").slice(0, 350);
-        const link = String(item.link || "").slice(0, 240);
-        return `${i + 1}. ${title}: ${snippet} ${link}`.trim();
-      });
+    const results = (Array.isArray(data.organic) ? data.organic : []).slice(0, 5);
+    const links = [];
+    const context = results.map((item, i) => {
+      const id = `S${i + 1}`;
+      const title = String(item.title || "").slice(0, 160);
+      const snippet = String(item.snippet || "").slice(0, 600);
+      const url = String(item.link || "").slice(0, 300);
+      const publishedDate = item.date || item.datePublished || "дата публикации не определена";
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          const host = parsed.hostname.replace(/^www\./i, "");
+          links.push({
+            id,
+            title: String(item.title || host).replace(/[<>]/g, "").trim().slice(0, 64) || host,
+            url: parsed.href,
+            hide: true
+          });
+        }
+      } catch {}
+      return `[${id}] Заголовок: ${title}. Дата публикации: ${publishedDate}. Содержание: ${snippet}. URL: ${url}`;
+    }).join("\n");
 
-    const answerBox = data.answerBox?.answer || data.answerBox?.snippet;
-    if (answerBox) items.unshift(`Краткий ответ поисковика: ${String(answerBox).slice(0, 350)}`);
-    return items.length ? items.join("\n") : "";
+    console.log("SERPER SEARCH:", {
+      query: query.slice(0, 200),
+      results: results.length,
+      sources: results.map((item, i) => ({
+        id: `S${i + 1}`,
+        title: String(item.title || "").slice(0, 100),
+        url: String(item.link || "").slice(0, 160),
+        publishedDate: item.date || item.datePublished || null
+      }))
+    });
+    return { context, links };
   } catch (error) {
-    console.warn("Serper request did not finish in time; continuing without search.");
-    return "";
+    console.warn("Serper search failed:", error?.message || "unknown error");
+    return { context: "", links: [] };
   }
 }
 
@@ -291,7 +316,7 @@ async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearc
   }));
 
   const prompt = searchContext
-    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nПроверь каждый источник на соответствие исходному вопросу. Не используй источники, которые относятся к другой теме, содержат SEO-мусор или не подтверждают утверждение. Учитывай дату публикации, если важна актуальность. Не делай вывод, что источник релевантен только из-за его оценки Tavily. После каждого факта, который подтверждается конкретным источником, добавь его маркер в точном виде [[S1]] или [[S2]]. Добавляй маркеры только для реально использованных и подходящих источников. Если подходящих источников нет, прямо скажи, что поиск не дал надёжных результатов; не выдумывай ответ.`
+    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nПроверь каждый источник на соответствие исходному вопросу. Не используй источники, которые относятся к другой теме, содержат SEO-мусор или не подтверждают утверждение. Учитывай дату публикации, если важна актуальность. Оценивай релевантность каждого источника по содержанию, а не только по совпадению слов в заголовке. После каждого факта, который подтверждается конкретным источником, добавь его маркер в точном виде [[S1]] или [[S2]]. Добавляй маркеры только для реально использованных и подходящих источников. Если подходящих источников нет, прямо скажи, что поиск не дал надёжных результатов; не выдумывай ответ.`
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
@@ -369,7 +394,7 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     return res.status(200).json({
       ok: true,
-      service: "alice-gemini-tavily",
+      service: "alice-gemini-serper",
       message: "Webhook is ready. Yandex Dialogs should send POST requests to /api."
     });
   }
@@ -411,7 +436,7 @@ export default async function handler(req, res) {
   try {
     const searchIntent = isSearchIntent(text);
     const searchData = searchIntent
-      ? await searchTavily(text, Math.min(TAVILY_TIMEOUT_MS, Math.max(0, remainingMs() - 3000)))
+      ? await searchWeb(text, Math.min(SERPER_TIMEOUT_MS, Math.max(0, remainingMs() - 3000)))
       : { context: "", links: [] };
 
     if (searchIntent && !searchData.context) {
@@ -427,7 +452,7 @@ export default async function handler(req, res) {
       false
     );
 
-    // Показываем ссылки только когда Tavily действительно вернул результаты.
+    // Показываем ссылки только когда поисковик действительно вернул результаты.
     const usedIds = new Set(result.usedSourceIds || []);
     const links = searchData.context
       ? searchData.links.filter(item => usedIds.has(item.id)).slice(0, 3)
