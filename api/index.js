@@ -4,6 +4,7 @@ const MAX_HISTORY_MESSAGE_CHARS = 500;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
 const SERPER_TIMEOUT_MS = 1000;
+const TAVILY_TIMEOUT_MS = 900;
 const GEMINI_TIMEOUT_MS = 3300;
 
 const SYSTEM_PROMPT = [
@@ -105,7 +106,7 @@ function safeHistory(history) {
 async function fetchJson(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(100, timeoutMs));
-  const service = url.includes("serper.dev") ? "SERPER" : "GEMINI";
+  const service = url.includes("serper.dev") ? "SERPER" : url.includes("api.tavily.com") ? "TAVILY" : "GEMINI";
   const requestStartedAt = Date.now();
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
@@ -168,6 +169,82 @@ async function searchWeb(query, timeoutMs) {
     console.warn("Serper request did not finish in time; continuing without search.");
     return "";
   }
+}
+
+async function searchTavily(query, timeoutMs) {
+  const key = process.env.TAVILY_API_KEY;
+  if (!key || timeoutMs < 150) {
+    console.warn("Tavily search skipped:", !key ? "missing TAVILY_API_KEY" : "insufficient time budget");
+    return { context: "", links: [] };
+  }
+
+  try {
+    const isNews = isNewsQuestion(query);
+    const { response, data } = await fetchJson(
+      "https://api.tavily.com/search",
+      {
+        method: "POST",
+        headers: {
+          "Authorization": "Bearer " + key,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          query: query.slice(0, 400),
+          search_depth: "fast",
+          topic: isNews ? "news" : "general",
+          max_results: 3,
+          include_answer: false,
+          include_raw_content: false
+        })
+      },
+      Math.min(TAVILY_TIMEOUT_MS, timeoutMs)
+    );
+
+    if (!response.ok) {
+      console.warn("Tavily request failed with HTTP", response.status);
+      return { context: "", links: [] };
+    }
+
+    const results = Array.isArray(data.results) ? data.results.slice(0, 3) : [];
+    const context = results.map((item, i) => {
+      const title = String(item.title || "").slice(0, 160);
+      const content = String(item.content || "").slice(0, 700);
+      const url = String(item.url || "").slice(0, 300);
+      return `${i + 1}. ${title}: ${content} ${url}`.trim();
+    }).filter(Boolean).join("\n");
+
+    const links = results.map(item => {
+      try {
+        const url = new URL(item.url);
+        if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+        const host = url.hostname.replace(/^www\./i, "");
+        const title = String(item.title || host).replace(/[<>]/g, "").trim().slice(0, 64);
+        return { title: title || host, url: url.href, hide: true };
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+
+    console.log("TAVILY SEARCH:", {
+      results: results.length,
+      responseTime: data.response_time ?? null,
+      credits: data.usage?.credits ?? null
+    });
+    return { context, links: links.slice(0, 3) };
+  } catch (error) {
+    console.warn("Tavily search failed:", error?.message || "unknown error");
+    return { context: "", links: [] };
+  }
+}
+
+function mergeLinks(...groups) {
+  const links = [];
+  for (const group of groups) {
+    for (const item of group || []) {
+      if (item?.url && !links.some(existing => existing.url === item.url)) links.push(item);
+    }
+  }
+  return links.slice(0, 3);
 }
 
 async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearch = false) {
@@ -260,7 +337,7 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     return res.status(200).json({
       ok: true,
-      service: "alice-gemini-serper",
+      service: "alice-gemini-tavily",
       message: "Webhook is ready. Yandex Dialogs should send POST requests to /api."
     });
   }
@@ -300,21 +377,25 @@ export default async function handler(req, res) {
   }
 
   try {
-    const useGoogleSearch = isSearchIntent(text);
-    const result = await askGemini(
-      text,
-      oldHistory,
-      "",
-      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 600)),
-      useGoogleSearch
-    );
+    const searchIntent = isSearchIntent(text);
+    const searchData = searchIntent
+      ? await searchTavily(text, Math.min(TAVILY_TIMEOUT_MS, Math.max(0, remainingMs() - 3000)))
+      : { context: "", links: [] };
 
-    if (isNewsQuestion(text) && !result.grounded) {
-      const fallback = "Не удалось подтвердить свежие новости через поиск. Попробуй повторить запрос.";
+    if (searchIntent && !searchData.context) {
+      const fallback = "Сейчас не удалось получить результаты интернет-поиска. Попробуй повторить запрос немного позже.";
       return res.status(200).json(aliceResponse(fallback, false, oldHistory));
     }
 
-    const links = result.links || [];
+    const result = await askGemini(
+      text,
+      oldHistory,
+      searchData.context,
+      Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 300)),
+      false
+    );
+
+    const links = mergeLinks(searchData.links, result.links || []);
     const answer = links.length
       ? (removeSpokenUrls(result.answer) + " Ссылки доступны кнопками на экране.").trim()
       : result.answer;
