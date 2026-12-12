@@ -181,12 +181,7 @@ async function searchTavily(query, timeoutMs) {
 
   try {
     const isNews = isNewsQuestion(query);
-    const searchQuery = isNews
-      ? `${query} ${currentDateInPerm()}`
-      : query;
-
-    // News: request only the last day and discard undated/out-of-window pages.
-    // General searches keep a flexible date window; publication dates are still passed to Gemini.
+    const searchQuery = isNews ? `${query} ${currentDateInPerm()}` : query;
     const searchOptions = {
       query: searchQuery.slice(0, 400),
       search_depth: "fast",
@@ -221,26 +216,28 @@ async function searchTavily(query, timeoutMs) {
     }
 
     const results = Array.isArray(data.results) ? data.results.slice(0, 5) : [];
+    const links = [];
     const context = results.map((item, i) => {
+      const id = `S${i + 1}`;
       const title = String(item.title || "").slice(0, 160);
       const content = String(item.content || "").slice(0, 700);
       const url = String(item.url || "").slice(0, 300);
       const publishedDate = item.published_date || item.date || "дата публикации не определена";
-      const score = Number.isFinite(item.score) ? item.score : "не указан";
-      return `${i + 1}. Заголовок: ${title}. Дата публикации: ${publishedDate}. Релевантность Tavily: ${score}. Содержание: ${content}. URL: ${url}`;
-    }).filter(Boolean).join("\n");
-
-    const links = results.map(item => {
+      const score = Number.isFinite(item.score) ? item.score : null;
       try {
-        const url = new URL(item.url);
-        if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-        const host = url.hostname.replace(/^www\./i, "");
-        const title = String(item.title || host).replace(/[<>]/g, "").trim().slice(0, 64);
-        return { title: title || host, url: url.href, hide: true };
-      } catch {
-        return null;
-      }
-    }).filter(Boolean);
+        const parsed = new URL(url);
+        if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+          const host = parsed.hostname.replace(/^www\./i, "");
+          links.push({
+            id,
+            title: String(item.title || host).replace(/[<>]/g, "").trim().slice(0, 64) || host,
+            url: parsed.href,
+            hide: true
+          });
+        }
+      } catch {}
+      return `[${id}] Заголовок: ${title}. Дата публикации: ${publishedDate}. Оценка релевантности Tavily: ${score ?? "нет данных"}. Содержание: ${content}. URL: ${url}`;
+    }).join("\n");
 
     console.log("TAVILY SEARCH:", {
       query: searchQuery.slice(0, 200),
@@ -249,7 +246,8 @@ async function searchTavily(query, timeoutMs) {
       timeRange: isNews ? "day" : null,
       filterByPublishedDate: isNews,
       results: results.length,
-      sources: results.map(item => ({
+      sources: results.map((item, i) => ({
+        id: `S${i + 1}`,
         title: String(item.title || "").slice(0, 100),
         url: String(item.url || "").slice(0, 160),
         publishedDate: item.published_date || item.date || null,
@@ -258,7 +256,7 @@ async function searchTavily(query, timeoutMs) {
       responseTime: data.response_time ?? null,
       credits: data.usage?.credits ?? null
     });
-    return { context, links: links.slice(0, 3) };
+    return { context, links };
   } catch (error) {
     console.warn("Tavily search failed:", error?.message || "unknown error");
     return { context: "", links: [] };
@@ -288,7 +286,7 @@ async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearc
   }));
 
   const prompt = searchContext
-    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nИспользуй их только там, где они относятся к вопросу.`
+    ? `${text}\n\nРезультаты поиска в интернете:\n${searchContext}\nПроверь каждый источник на соответствие исходному вопросу. Не используй источники, которые относятся к другой теме, содержат SEO-мусор или не подтверждают утверждение. Учитывай дату публикации, если важна актуальность. Не делай вывод, что источник релевантен только из-за его оценки Tavily. После каждого факта, который подтверждается конкретным источником, добавь его маркер в точном виде [[S1]] или [[S2]]. Добавляй маркеры только для реально использованных и подходящих источников. Если подходящих источников нет, прямо скажи, что поиск не дал надёжных результатов; не выдумывай ответ.`
     : text;
   contents.push({ role: "user", parts: [{ text: prompt }] });
 
@@ -339,7 +337,9 @@ async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearc
     searchQueries: grounding?.webSearchQueries?.length || 0,
     sources: grounding?.groundingChunks?.filter(chunk => chunk?.web).length || 0
   });
-  return { answer, grounded, links: collectLinks(answer, groundingChunks) };
+  const usedSourceIds = [...new Set([...answer.matchAll(/\\[\\[(S[1-5])\\]\\]/g)].map(match => match[1]))];
+  const cleanAnswer = answer.replace(/\\s*\\[\\[(S[1-5])\\]\\]/g, "").replace(/\\s{2,}/g, " ").trim();
+  return { answer: cleanAnswer, grounded, usedSourceIds, links: collectLinks(answer, groundingChunks) };
 }
 
 function errorForUser(error) {
@@ -423,7 +423,10 @@ export default async function handler(req, res) {
     );
 
     // Показываем ссылки только когда Tavily действительно вернул результаты.
-    const links = searchData.context ? mergeLinks(searchData.links) : [];
+    const usedIds = new Set(result.usedSourceIds || []);
+    const links = searchData.context
+      ? searchData.links.filter(item => usedIds.has(item.id)).slice(0, 3)
+      : [];
     const answer = links.length ? removeSpokenUrls(result.answer) : result.answer;
     const history = [
       ...oldHistory,
