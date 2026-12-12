@@ -85,7 +85,7 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|проверь в интернете|поищи в интернете|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|дай ссылку|найди ссылку|ссылка на|официальн.{0,20}сайт/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up|specifications|technical data|availability|manufacturer|company|model)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|проверь в интернете|поищи в интернете|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|дай ссылку|найди ссылку|ссылка на|официальн.{0,20}сайт|характеристик|техническ.{0,20}(данн|параметр|описан)|спецификац|производител|модель|наличи|стоимост|цен[аыу]|тариф|компани[яи]|организаци[яи]|действующ.{0,20}(закон|правил|норм)|кто такой|кто такая|что за (компани|модель|организац|человек)|где купить|где находится/i.test(text);
 }
 
 function safeHistory(history) {
@@ -181,18 +181,23 @@ async function searchTavily(query, timeoutMs) {
 
   try {
     const isNews = isNewsQuestion(query);
-    const searchQuery = isNews ? `${query} ${currentDateInPerm()}` : query;
+    const isRussianQuery = /[А-Яа-яЁё]/.test(query);
     const searchOptions = {
-      query: searchQuery.slice(0, 400),
-      search_depth: "fast",
+      query: query.slice(0, 400),
+      search_depth: "basic",
       topic: isNews ? "news" : "general",
       max_results: 5,
       include_answer: false,
       include_raw_content: false,
       include_published_date: true
     };
+
+    // Prefer Russian-language sources for Russian queries without strictly excluding other languages.
+    if (isRussianQuery) searchOptions.language = "ru";
+    // Tavily's country boost is supported for general searches, not the news topic.
+    if (!isNews && isRussianQuery) searchOptions.country = "russia";
+    // Restrict publication dates only for explicit news requests. Do not filter evergreen facts/specifications.
     if (isNews) {
-      searchOptions.days = 1;
       searchOptions.time_range = "day";
       searchOptions.filter_by_published_date = true;
     }
@@ -240,11 +245,13 @@ async function searchTavily(query, timeoutMs) {
     }).join("\n");
 
     console.log("TAVILY SEARCH:", {
-      query: searchQuery.slice(0, 200),
+      query: query.slice(0, 200),
       news: isNews,
-      days: isNews ? 1 : null,
-      timeRange: isNews ? "day" : null,
-      filterByPublishedDate: isNews,
+      searchDepth: searchOptions.search_depth,
+      language: searchOptions.language || null,
+      country: searchOptions.country || null,
+      timeRange: searchOptions.time_range || null,
+      filterByPublishedDate: searchOptions.filter_by_published_date || false,
       results: results.length,
       sources: results.map((item, i) => ({
         id: `S${i + 1}`,
