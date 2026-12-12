@@ -13,6 +13,7 @@ const SYSTEM_PROMPT = [
   "Обычно используй 1–3 коротких предложения. Не используй Markdown, таблицы, списки с символами или длинные вступления.",
   "Учитывай историю диалога. Короткие уточнения вроде «какие конкретно?» относятся к последней теме разговора; восстанови предмет вопроса из предыдущих сообщений и отвечай по существу, не переспрашивай без необходимости.",
   "Если вопрос требует актуальных данных и переданы результаты поиска, опирайся на них; не выдумывай отсутствующие факты.",
+  "Для новостей и других свежих сведений используй найденные результаты, учитывай даты публикаций и отвечай по существу. Не утверждай, что новостей или данных нет, если поиск вернул материалы; если они не относятся к запросу или их актуальность не подтверждена, прямо обозначь это, не выдумывая содержание.",
   "Если не знаешь ответа, честно скажи об этом."
 ].join(" ");
 
@@ -180,12 +181,10 @@ async function searchTavily(query, timeoutMs) {
 
   try {
     const isNews = isNewsQuestion(query);
-    const isPermNews = isNews && /перм/i.test(query);
-    const searchQuery = isPermNews
-      ? `новости Перми Пермского края за сегодня ${currentDateInPerm()} ${query}`
-      : isNews
-        ? `${query} последние новости сегодня ${currentDateInPerm()}`
-        : query;
+    // Для новостей добавляем текущую дату, но не ограничиваем поиск конкретным городом или регионом.
+    const searchQuery = isNews
+      ? `${query} актуальные новости за сегодня ${currentDateInPerm()}`
+      : query;
     const { response, data } = await fetchJson(
       "https://api.tavily.com/search",
       {
@@ -211,14 +210,7 @@ async function searchTavily(query, timeoutMs) {
       return { context: "", links: [] };
     }
 
-    let results = Array.isArray(data.results) ? data.results.slice(0, 5) : [];
-    // Для локальных новостей отбрасываем результаты, в которых нет даже упоминания Перми.
-    if (isPermNews) {
-      results = results.filter(item =>
-        /перм/i.test(`${item.title || ""} ${item.content || ""} ${item.url || ""}`) &&
-        !/x\.com|twitter\.com/i.test(String(item.url || ""))
-      );
-    }
+    const results = Array.isArray(data.results) ? data.results.slice(0, 5) : [];
     const context = results.map((item, i) => {
       const title = String(item.title || "").slice(0, 160);
       const content = String(item.content || "").slice(0, 700);
@@ -241,7 +233,6 @@ async function searchTavily(query, timeoutMs) {
     console.log("TAVILY SEARCH:", {
       query: searchQuery.slice(0, 200),
       news: isNews,
-      permNews: isPermNews,
       results: results.length,
       sources: results.map(item => ({
         title: String(item.title || "").slice(0, 100),
