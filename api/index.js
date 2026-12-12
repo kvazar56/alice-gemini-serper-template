@@ -184,12 +184,11 @@ async function searchTavily(query, timeoutMs) {
     const isRussianQuery = /[А-Яа-яЁё]/.test(query);
     const searchOptions = {
       query: query.slice(0, 400),
-      search_depth: "basic",
+      search_depth: "advanced",
       topic: isNews ? "news" : "general",
       max_results: 5,
       include_answer: false,
       include_raw_content: false,
-      include_published_date: true
     };
 
     // Prefer Russian-language sources for Russian queries without strictly excluding other languages.
@@ -198,8 +197,7 @@ async function searchTavily(query, timeoutMs) {
     if (!isNews && isRussianQuery) searchOptions.country = "russia";
     // Restrict publication dates only for explicit news requests. Do not filter evergreen facts/specifications.
     if (isNews) {
-      searchOptions.time_range = "day";
-      searchOptions.filter_by_published_date = true;
+      searchOptions.days = 1;
     }
 
     const { response, data } = await fetchJson(
