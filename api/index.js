@@ -180,6 +180,12 @@ async function searchTavily(query, timeoutMs) {
 
   try {
     const isNews = isNewsQuestion(query);
+    const isPermNews = isNews && /перм/i.test(query);
+    const searchQuery = isPermNews
+      ? `новости Перми Пермского края за сегодня ${currentDateInPerm()} ${query}`
+      : isNews
+        ? `${query} последние новости сегодня ${currentDateInPerm()}`
+        : query;
     const { response, data } = await fetchJson(
       "https://api.tavily.com/search",
       {
@@ -189,10 +195,10 @@ async function searchTavily(query, timeoutMs) {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          query: query.slice(0, 400),
+          query: searchQuery.slice(0, 400),
           search_depth: "fast",
           topic: isNews ? "news" : "general",
-          max_results: 3,
+          max_results: 5,
           include_answer: false,
           include_raw_content: false
         })
@@ -205,7 +211,14 @@ async function searchTavily(query, timeoutMs) {
       return { context: "", links: [] };
     }
 
-    const results = Array.isArray(data.results) ? data.results.slice(0, 3) : [];
+    let results = Array.isArray(data.results) ? data.results.slice(0, 5) : [];
+    // Для локальных новостей отбрасываем результаты, в которых нет даже упоминания Перми.
+    if (isPermNews) {
+      results = results.filter(item =>
+        /перм/i.test(`${item.title || ""} ${item.content || ""} ${item.url || ""}`) &&
+        !/x\.com|twitter\.com/i.test(String(item.url || ""))
+      );
+    }
     const context = results.map((item, i) => {
       const title = String(item.title || "").slice(0, 160);
       const content = String(item.content || "").slice(0, 700);
@@ -226,7 +239,15 @@ async function searchTavily(query, timeoutMs) {
     }).filter(Boolean);
 
     console.log("TAVILY SEARCH:", {
+      query: searchQuery.slice(0, 200),
+      news: isNews,
+      permNews: isPermNews,
       results: results.length,
+      sources: results.map(item => ({
+        title: String(item.title || "").slice(0, 100),
+        url: String(item.url || "").slice(0, 160),
+        publishedDate: item.published_date || item.date || null
+      })),
       responseTime: data.response_time ?? null,
       credits: data.usage?.credits ?? null
     });
@@ -389,7 +410,7 @@ export default async function handler(req, res) {
 
     const result = await askGemini(
       text,
-      oldHistory,
+      isNewsQuestion(text) ? [] : oldHistory,
       searchData.context,
       Math.max(0, Math.min(GEMINI_TIMEOUT_MS, remainingMs() - 300)),
       false
