@@ -32,15 +32,34 @@ function isNewsQuestion(text) {
   return /новост|что происходит в мире|что случилось в мире|главные события|события в мире|последние события/i.test(text);
 }
 
-function aliceResponse(text, endSession = false, history = []) {
-  return {
-    version: "1.0",
-    response: {
-      text: fitAliceText(text),
-      end_session: endSession
-    },
-    session_state: { history }
+function aliceResponse(text, endSession = false, history = [], buttons = []) {
+  const response = { text: fitAliceText(text), end_session: endSession };
+  if (buttons.length) response.buttons = buttons.slice(0, 3);
+  return { version: "1.0", response, session_state: { history } };
+}
+
+function collectLinks(answer, groundingChunks = []) {
+  const links = [];
+  const add = (rawUrl, title = "") => {
+    try {
+      const url = new URL(rawUrl);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return;
+      if (url.href.length > 1024 || links.some(item => item.url === url.href)) return;
+      const host = url.hostname.replace(/^www\./i, "");
+      const cleanTitle = String(title || host).replace(/[<>]/g, "").trim().slice(0, 64);
+      links.push({ title: cleanTitle || host, url: url.href, hide: true });
+    } catch {}
   };
+  const found = String(answer || "").match(/https?:\/\/[^\s<>"']+/gi) || [];
+  for (const raw of found) add(raw.replace(/[),.;!?\]}>]+$/g, ""));
+  for (const chunk of groundingChunks) {
+    if (chunk?.web?.uri) add(chunk.web.uri, chunk.web.title || "");
+  }
+  return links.slice(0, 3);
+}
+
+function removeSpokenUrls(answer) {
+  return String(answer || "").replace(/https?:\/\/[^\s<>"']+/gi, "ссылка").replace(/\s{2,}/g, " ").trim();
 }
 
 function fitAliceText(value) {
@@ -208,14 +227,15 @@ async function askGemini(text, history, searchContext, timeoutMs, useGoogleSearc
     console.warn("Gemini reached the output token limit.");
   }
   const grounding = candidate?.groundingMetadata;
-  const grounded = Boolean(grounding?.webSearchQueries?.length || grounding?.groundingChunks?.some(chunk => chunk?.web));
+  const groundingChunks = Array.isArray(grounding?.groundingChunks) ? grounding.groundingChunks : [];
+  const grounded = Boolean(grounding?.webSearchQueries?.length || groundingChunks.some(chunk => chunk?.web));
   console.log("GEMINI GROUNDING:", {
     requested: useGoogleSearch,
     used: grounded,
     searchQueries: grounding?.webSearchQueries?.length || 0,
     sources: grounding?.groundingChunks?.filter(chunk => chunk?.web).length || 0
   });
-  return { answer, grounded };
+  return { answer, grounded, links: collectLinks(answer, groundingChunks) };
 }
 
 function errorForUser(error) {
@@ -294,14 +314,17 @@ export default async function handler(req, res) {
       return res.status(200).json(aliceResponse(fallback, false, oldHistory));
     }
 
-    const answer = result.answer;
+    const links = result.links || [];
+    const answer = links.length
+      ? (removeSpokenUrls(result.answer) + " Ссылки доступны кнопками на экране.").trim()
+      : result.answer;
     const history = [
       ...oldHistory,
       { role: "user", text: text.slice(0, MAX_HISTORY_MESSAGE_CHARS) },
       { role: "model", text: answer.slice(0, MAX_HISTORY_MESSAGE_CHARS) }
     ].slice(-MAX_HISTORY_MESSAGES);
 
-    return res.status(200).json(aliceResponse(answer, false, history));
+    return res.status(200).json(aliceResponse(answer, false, history, links));
   } catch (error) {
     const safeError = error?.message === "AbortError" ? "TIME_BUDGET_EXHAUSTED" : error;
     console.warn("Alice webhook returned a fallback response:", safeError?.message || "unknown error");
