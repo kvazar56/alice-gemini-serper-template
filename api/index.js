@@ -4,7 +4,7 @@ const MAX_HISTORY_MESSAGE_CHARS = 500;
 const MAX_ALICE_TEXT = 1024;
 const TOTAL_RESPONSE_BUDGET_MS = 4500;
 const SERPER_TIMEOUT_MS = 1000;
-const TAVILY_TIMEOUT_MS = 900;
+const TAVILY_TIMEOUT_MS = 1500;
 const GEMINI_TIMEOUT_MS = 3300;
 
 const SYSTEM_PROMPT = [
@@ -85,7 +85,7 @@ function fitAliceText(value) {
 }
 
 function isSearchIntent(text) {
-  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up|specifications|technical data|availability|manufacturer|company|model)\b|сегодня|сейчас|последн|новост|погод|курс валют|найди|поищи|проверь в интернете|поищи в интернете|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|дай ссылку|найди ссылку|ссылка на|официальн.{0,20}сайт|характеристик|техническ.{0,20}(данн|параметр|описан)|спецификац|производител|модель|наличи|стоимост|цен[аыу]|тариф|компани[яи]|организаци[яи]|действующ.{0,20}(закон|правил|норм)|кто такой|кто такая|что за (компани|модель|организац|человек)|где купить|где находится/i.test(text);
+  return /\b(latest|today|current|news|weather|price|exchange rate|recent|search|look up|specifications|technical data|availability|manufacturer|company|model)\b|сегодня|последн|новост|погод|курс валют|найди|поищи|проверь в интернете|поищи в интернете|актуальн|сколько стоит|свеж|что происходит|что случилось|события в мире|дай ссылку|найди ссылку|ссылка на|официальн.{0,20}сайт|характеристик|техническ.{0,20}(данн|параметр|описан)|спецификац|производител|модель|наличи|стоимост|цен[аыу]|тариф|компани[яи]|организаци[яи]|действующ.{0,20}(закон|правил|норм)|кто такой|кто такая|что за (компани|модель|организац|человек)|где купить|где находится/i.test(text);
 }
 
 function safeHistory(history) {
