@@ -181,10 +181,27 @@ async function searchTavily(query, timeoutMs) {
 
   try {
     const isNews = isNewsQuestion(query);
-    // Для новостей добавляем текущую дату, но не ограничиваем поиск конкретным городом или регионом.
     const searchQuery = isNews
-      ? `${query} актуальные новости за сегодня ${currentDateInPerm()}`
+      ? `${query} ${currentDateInPerm()}`
       : query;
+
+    // News: request only the last day and discard undated/out-of-window pages.
+    // General searches keep a flexible date window; publication dates are still passed to Gemini.
+    const searchOptions = {
+      query: searchQuery.slice(0, 400),
+      search_depth: "fast",
+      topic: isNews ? "news" : "general",
+      max_results: 5,
+      include_answer: false,
+      include_raw_content: false,
+      include_published_date: true
+    };
+    if (isNews) {
+      searchOptions.days = 1;
+      searchOptions.time_range = "day";
+      searchOptions.filter_by_published_date = true;
+    }
+
     const { response, data } = await fetchJson(
       "https://api.tavily.com/search",
       {
@@ -193,14 +210,7 @@ async function searchTavily(query, timeoutMs) {
           "Authorization": "Bearer " + key,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({
-          query: searchQuery.slice(0, 400),
-          search_depth: "fast",
-          topic: isNews ? "news" : "general",
-          max_results: 5,
-          include_answer: false,
-          include_raw_content: false
-        })
+        body: JSON.stringify(searchOptions)
       },
       Math.min(TAVILY_TIMEOUT_MS, timeoutMs)
     );
@@ -215,7 +225,9 @@ async function searchTavily(query, timeoutMs) {
       const title = String(item.title || "").slice(0, 160);
       const content = String(item.content || "").slice(0, 700);
       const url = String(item.url || "").slice(0, 300);
-      return `${i + 1}. ${title}: ${content} ${url}`.trim();
+      const publishedDate = item.published_date || item.date || "дата публикации не определена";
+      const score = Number.isFinite(item.score) ? item.score : "не указан";
+      return `${i + 1}. Заголовок: ${title}. Дата публикации: ${publishedDate}. Релевантность Tavily: ${score}. Содержание: ${content}. URL: ${url}`;
     }).filter(Boolean).join("\n");
 
     const links = results.map(item => {
@@ -233,11 +245,15 @@ async function searchTavily(query, timeoutMs) {
     console.log("TAVILY SEARCH:", {
       query: searchQuery.slice(0, 200),
       news: isNews,
+      days: isNews ? 1 : null,
+      timeRange: isNews ? "day" : null,
+      filterByPublishedDate: isNews,
       results: results.length,
       sources: results.map(item => ({
         title: String(item.title || "").slice(0, 100),
         url: String(item.url || "").slice(0, 160),
-        publishedDate: item.published_date || item.date || null
+        publishedDate: item.published_date || item.date || null,
+        score: Number.isFinite(item.score) ? item.score : null
       })),
       responseTime: data.response_time ?? null,
       credits: data.usage?.credits ?? null
@@ -248,7 +264,6 @@ async function searchTavily(query, timeoutMs) {
     return { context: "", links: [] };
   }
 }
-
 function mergeLinks(...groups) {
   const links = [];
   for (const group of groups) {
